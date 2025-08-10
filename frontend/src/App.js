@@ -504,7 +504,7 @@ const Step4AutomatedExecution = ({ executionData, onNext, messages }) => {
   const [loading, setLoading] = useState(true);
   const [completed, setCompleted] = useState(false);
 
-  const selectedActions = executionData.selectedActions;
+  const selectedActions = executionData?.selectedActions || [];
 
   useEffect(() => {
     executeActions();
