@@ -511,6 +511,12 @@ const Step4AutomatedExecution = ({ executionData, onNext, messages }) => {
   }, []);
 
   const executeActions = async () => {
+    if (!selectedActions || selectedActions.length === 0) {
+      setLoading(false);
+      setCompleted(true);
+      return;
+    }
+
     const sessionId = 'session_' + Date.now();
     const actionResults = {};
 
