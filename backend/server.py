@@ -17,7 +17,7 @@ import socket
 import hashlib
 import requests
 import dns.resolver
-import whois
+import whois as python_whois
 import re
 import base64
 import threading
@@ -182,7 +182,7 @@ async def dns_enumeration(domain: str):
 async def whois_lookup(domain: str):
     """WHOIS information gathering"""
     try:
-        w = whois.whois(domain)
+        w = python_whois.whois(domain)
         return {
             "domain": domain,
             "registrar": w.registrar,
